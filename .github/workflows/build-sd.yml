@@ -29,9 +29,11 @@ jobs:
       - name: Select UART debug port
         working-directory: awboot
         run: |
-          sed -i "s/&USART_DBG/\&usart${{ matrix.uart }}_dbg/" board/board.c
-          sed -i "s/sunxi_usart_init(\(&[a-z0-9_]*\), [0-9]*)/sunxi_usart_init(\1, ${{ matrix.baud }})/" board/board.c
-          grep -n "sunxi_usart_init" board/board.c
+          BOARD_C=$(find . -name board.c -path "*board*" | head -n 1)
+          echo "Using $BOARD_C"
+          sed -i "s/&USART_DBG/\&usart${{ matrix.uart }}_dbg/" "$BOARD_C"
+          sed -i "s/sunxi_usart_init(\(&[a-z0-9_]*\), [0-9]*)/sunxi_usart_init(\1, ${{ matrix.baud }})/" "$BOARD_C"
+          grep -n "sunxi_usart_init" "$BOARD_C"
 
       - name: Build
         working-directory: awboot
