@@ -1,4 +1,4 @@
-name: Build awboot T113-S3 (SD boot, UART variants)
+name: Build U-Boot T113-S3 (UART0 console, no display)
 
 on:
   workflow_dispatch:
@@ -6,55 +6,84 @@ on:
     branches: [ main ]
 
 jobs:
-  build:
+  build-uboot:
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        uart: [0, 3, 5]
-        baud: [115200]
+    env:
+      UART_NODE: uart0
 
     steps:
-      - name: Checkout awboot
-        uses: actions/checkout@v4
-        with:
-          repository: szemzoa/awboot
-          path: awboot
-
       - name: Install toolchain
         run: |
           sudo apt-get update
-          sudo apt-get install -y gcc-arm-none-eabi make
+          sudo apt-get install -y gcc-arm-linux-gnueabihf make bison flex libssl-dev device-tree-compiler swig python3-dev python3-setuptools
 
-      - name: Select UART debug port
-        working-directory: awboot
+      - name: Checkout U-Boot
+        uses: actions/checkout@v4
+        with:
+          repository: u-boot/u-boot
+          path: u-boot
+
+      - name: Find T113-S3 defconfig
+        working-directory: u-boot
         run: |
-          BOARD_C=$(find . -name board.c -path "*board*" | head -n 1)
-          echo "Using $BOARD_C"
-          sed -i "s/&USART_DBG/\&usart${{ matrix.uart }}_dbg/" "$BOARD_C"
-          sed -i "s/sunxi_usart_init(\(&[a-z0-9_]*\), [0-9]*)/sunxi_usart_init(\1, ${{ matrix.baud }})/" "$BOARD_C"
-          grep -n "sunxi_usart_init" "$BOARD_C"
+          DEF=$(ls configs | grep -i t113 | grep -i s3 | head -n 1)
+          if [ -z "$DEF" ]; then
+            echo "No T113-S3 defconfig found"
+            ls configs | grep -i sun8i | head -n 50
+            exit 1
+          fi
+          echo "DEFCONFIG=$DEF" >> "$GITHUB_ENV"
+          echo "Using $DEF"
+
+      - name: Configure
+        working-directory: u-boot
+        env:
+          CROSS_COMPILE: arm-linux-gnueabihf-
+        run: |
+          make $DEFCONFIG
+          # Serial console on UART0, no video/LCD drivers
+          scripts/config --enable CONFIG_SYS_CONSOLE_IS_IN_ENV \
+                         --enable CONFIG_DEBUG_UART \
+                         --enable CONFIG_LOG \
+                         --enable CONFIG_CMD_BDI \
+                         --enable CONFIG_CMD_VERSION \
+                         --enable CONFIG_CMD_MEMINFO \
+                         --enable CONFIG_BOOTDELAY \
+                         --set-val CONFIG_BOOTDELAY 3 \
+                         --disable CONFIG_VIDEO \
+                         --disable CONFIG_DM_VIDEO \
+                         --disable CONFIG_LCD \
+                         --disable CONFIG_VIDEO_LCD_SIMPLE
+          make olddefconfig
+
+      - name: Set console to UART0 in device tree
+        working-directory: u-boot
+        run: |
+          DTS=$(ls arch/arm/dts | grep -i t113 | grep -i s3 | grep '\.dts$' | head -n 1)
+          echo "Using $DTS"
+          if ! grep -q 'stdout-path' arch/arm/dts/$DTS; then
+            sed -i '/^\/ {/a\    chosen {\n        stdout-path = "serial0:115200n8";\n    };' arch/arm/dts/$DTS
+          else
+            sed -i 's|stdout-path = .*|stdout-path = "serial0:115200n8";|' arch/arm/dts/$DTS
+          fi
+          grep -n 'stdout-path' arch/arm/dts/$DTS
 
       - name: Build
-        working-directory: awboot
-        run: make VARIANT=all LOG_LEVEL=30
+        working-directory: u-boot
+        env:
+          CROSS_COMPILE: arm-linux-gnueabihf-
+        run: make -j$(nproc)
 
-      - name: List build output
-        working-directory: awboot
-        run: ls -l
-
-      - name: Rename output
-        working-directory: awboot
+      - name: Collect output
+        working-directory: u-boot
         run: |
-          for f in awboot-boot-sd*.bin; do
-            [ -e "$f" ] || continue
-            mv "$f" "awboot_t113s3_uart${{ matrix.uart }}_${{ matrix.baud }}_${f#awboot-boot-sd}"
-          done
-          ls -l *.bin
+          ls -l u-boot-sunxi-with-spl.bin
+          mkdir -p out
+          cp u-boot-sunxi-with-spl.bin out/uboot_t113s3_uart0_115200.bin
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: awboot-t113s3-uart${{ matrix.uart }}-${{ matrix.baud }}
-          path: awboot/awboot_t113s3_uart*.bin
+          name: uboot-t113s3-uart0-115200
+          path: u-boot/out/uboot_t113s3_uart0_115200.bin
           if-no-files-found: error
