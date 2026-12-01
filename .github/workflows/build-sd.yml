@@ -26,10 +26,14 @@ jobs:
         run: |
           DEF=$(ls configs | grep -i t113 | grep -i s3 | head -n 1)
           if [ -z "$DEF" ]; then
-            DEF=sun8i_v3s_defconfig
+            DEF=$(ls configs | grep -i '^sun8i' | head -n 1)
             echo "::warning::No T113-S3 defconfig upstream, using stand-in $DEF"
           fi
-          test -f configs/$DEF || { echo "Base defconfig $DEF missing"; ls configs | grep -i sun8i; exit 1; }
+          if [ -z "$DEF" ]; then
+            echo "No usable sun8i defconfig found"
+            ls configs | grep -i sunxi | head -n 50
+            exit 1
+          fi
           echo "DEFCONFIG=$DEF" >> "$GITHUB_ENV"
           echo "Using $DEF"
 
@@ -53,10 +57,7 @@ jobs:
       - name: Set console to UART0 in device tree
         working-directory: u-boot
         run: |
-          DTS=$(grep -l 'serial0' arch/arm/dts/sun8i-v3s*.dts 2>/dev/null | head -n 1)
-          if [ -z "$DTS" ]; then
-            DTS=$(ls arch/arm/dts/sun8i-v3s*.dts | head -n 1)
-          fi
+          DTS=$(ls arch/arm/dts/sun8i-*.dts | head -n 1)
           echo "Using DTS $DTS"
           if grep -q 'stdout-path' "$DTS"; then
             sed -i 's|stdout-path = .*|stdout-path = "serial0:115200n8";|' "$DTS"
