@@ -1,4 +1,4 @@
-name: Build AWBoot SD image
+name: Build AWBoot UART SD variants
 
 on:
   workflow_dispatch:
@@ -6,17 +6,34 @@ on:
     branches:
       - main
     paths:
+      - ".github/workflows/build-uart-sd.yml"
+      - "board.c"
+      - "board.h"
       - "Makefile"
-      - "**/*.c"
-      - "**/*.h"
-      - ".github/workflows/build-sd.yml"
+      - "arch/**"
+      - "include/**"
+      - "lib/**"
 
 permissions:
   contents: read
 
 jobs:
   build:
+    name: Build ${{ matrix.uart }} SD image
     runs-on: ubuntu-22.04
+
+    strategy:
+      fail-fast: false
+      matrix:
+        # 每个版本只启用一个 UART。
+        # 这些值只是构建标签；只有源代码支持相应配置时才会切换实际 UART。
+        uart:
+          - UART0
+          - UART1
+          - UART2
+          - UART3
+          - UART4
+          - UART5
 
     steps:
       - name: Checkout
@@ -27,14 +44,20 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y build-essential gcc-arm-none-eabi
 
-      - name: Build SD boot image
+      - name: Build SD image
+        env:
+          UART_VARIANT: ${{ matrix.uart }}
         run: |
+          set -eux
+          make clean
           make VARIANT=sdmmc LOG_LEVEL=40
           test -s awboot-boot-sd.bin
+          mkdir -p "dist/${UART_VARIANT}"
+          cp awboot-boot-sd.bin "dist/${UART_VARIANT}/awboot-boot-sd-${UART_VARIANT}.bin"
 
       - name: Upload SD image
         uses: actions/upload-artifact@v4
         with:
-          name: awboot-t113s3-sd
-          path: awboot-boot-sd.bin
+          name: awboot-t113s3-sd-${{ matrix.uart }}
+          path: dist/${{ matrix.uart }}/awboot-boot-sd-${{ matrix.uart }}.bin
           if-no-files-found: error
