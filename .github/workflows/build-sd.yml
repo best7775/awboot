@@ -1,4 +1,4 @@
-name: Build awboot T113-S3 (SD boot, UART/USB variants)
+name: Build awboot T113-S3 (SD boot, UART0 only)
 
 on:
   workflow_dispatch:
@@ -11,7 +11,6 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        uart: [0, 3, 5]
         baud: [115200]
         variant: [sd, usb]
 
@@ -27,24 +26,22 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y gcc-arm-none-eabi make
 
-      - name: Select UART debug port
+      - name: Select UART0 debug port (fixed)
         working-directory: awboot
         run: |
           BOARD_C=$(find . -name board.c -path "*board*" | head -n 1)
           echo "Using $BOARD_C"
-          sed -i "s/&USART_DBG/\&usart${{ matrix.uart }}_dbg/" "$BOARD_C"
+          sed -i "s/&USART_DBG/\&usart0_dbg/" "$BOARD_C"
           sed -i "s/sunxi_usart_init(\(&[a-z0-9_]*\), [0-9]*)/sunxi_usart_init(\1, ${{ matrix.baud }})/" "$BOARD_C"
           grep -n "sunxi_usart_init" "$BOARD_C"
 
-      - name: Enable USB support
+      - name: Enable USB support (for USB variant)
         if: matrix.variant == 'usb'
         working-directory: awboot
         run: |
-          # 启用 USB 驱动
           sed -i 's/# CONFIG_USB=y/CONFIG_USB=y/' .config
           sed -i 's/# CONFIG_USB_STORAGE=y/CONFIG_USB_STORAGE=y/' .config
           sed -i 's/# CONFIG_USB_KEYBOARD=y/CONFIG_USB_KEYBOARD=y/' .config
-          # 确保 USB 2.0 主控制器使能
           sed -i 's/# CONFIG_USB_EHCI_HCD=y/CONFIG_USB_EHCI_HCD=y/' .config
           sed -i 's/# CONFIG_USB_OHCI_HCD=y/CONFIG_USB_OHCI_HCD=y/' .config
 
@@ -65,18 +62,18 @@ jobs:
             if [[ "${{ matrix.variant }}" == "usb" ]]; then
               variant_suffix="_usb"
             fi
-            mv "$f" "awboot_t113s3_uart${{ matrix.uart }}_${{ matrix.baud }}${variant_suffix}_${f#awboot-boot-sd}"
+            mv "$f" "awboot_t113s3_uart0_${{ matrix.baud }}${variant_suffix}_${f#awboot-boot-sd}"
           done
           ls -l *.bin
 
       - name: Create zip archive
         working-directory: awboot
         run: |
-          zip -r awboot_t113s3_uart${{ matrix.uart }}_${{ matrix.baud }}_${{ matrix.variant }}.zip *.bin
+          zip -r awboot_t113s3_uart0_${{ matrix.baud }}_${{ matrix.variant }}.zip *.bin
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: awboot-t113s3-uart${{ matrix.uart }}-${{ matrix.baud }}-${{ matrix.variant }}
+          name: awboot-t113s3-uart0-${{ matrix.baud }}-${{ matrix.variant }}
           path: awboot/awboot_t113s3_*.zip
           if-no-files-found: error
