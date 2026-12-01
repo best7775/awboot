@@ -1,4 +1,4 @@
-name: Build awboot T113-S3 (SD boot, UART0 only)
+name: Build awboot T113-S3 (UART0)
 
 on:
   workflow_dispatch:
@@ -11,8 +11,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        baud: [115200]
-        variant: [sd, usb]
+        include:
+          - variant_id: "1"
+            extra_cflags: ""
+          - variant_id: "2"
+            extra_cflags: ""
+          - variant_id: "3"
+            extra_cflags: ""
 
     steps:
       - name: Checkout awboot
@@ -26,54 +31,42 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y gcc-arm-none-eabi make
 
-      - name: Select UART0 debug port (fixed)
+      - name: Configure UART0 (115200)
         working-directory: awboot
         run: |
           BOARD_C=$(find . -name board.c -path "*board*" | head -n 1)
           echo "Using $BOARD_C"
           sed -i "s/&USART_DBG/\&usart0_dbg/" "$BOARD_C"
-          sed -i "s/sunxi_usart_init(\(&[a-z0-9_]*\), [0-9]*)/sunxi_usart_init(\1, ${{ matrix.baud }})/" "$BOARD_C"
+          sed -i "s/sunxi_usart_init(\(&[a-z0-9_]*\), [0-9]*)/sunxi_usart_init(\1, 115200)/" "$BOARD_C"
           grep -n "sunxi_usart_init" "$BOARD_C"
 
-      - name: Enable USB support (for USB variant)
-        if: matrix.variant == 'usb'
+      - name: Build awboot
         working-directory: awboot
         run: |
-          sed -i 's/# CONFIG_USB=y/CONFIG_USB=y/' .config
-          sed -i 's/# CONFIG_USB_STORAGE=y/CONFIG_USB_STORAGE=y/' .config
-          sed -i 's/# CONFIG_USB_KEYBOARD=y/CONFIG_USB_KEYBOARD=y/' .config
-          sed -i 's/# CONFIG_USB_EHCI_HCD=y/CONFIG_USB_EHCI_HCD=y/' .config
-          sed -i 's/# CONFIG_USB_OHCI_HCD=y/CONFIG_USB_OHCI_HCD=y/' .config
+          make clean || true
+          make VARIANT=all LOG_LEVEL=30
 
-      - name: Build
-        working-directory: awboot
-        run: make VARIANT=all LOG_LEVEL=30
-
-      - name: List build output
-        working-directory: awboot
-        run: ls -l
-
-      - name: Rename output files
+      - name: Prepare u-boot-sunxi-with-spl.bin
         working-directory: awboot
         run: |
-          for f in awboot-boot-sd*.bin; do
-            [ -e "$f" ] || continue
-            variant_suffix=""
-            if [[ "${{ matrix.variant }}" == "usb" ]]; then
-              variant_suffix="_usb"
+          mkdir -p ../out
+          SRC_BIN=""
+          for candidate in awboot-boot-sd*.bin; do
+            if [ -e "$candidate" ]; then
+              SRC_BIN="$candidate"
+              break
             fi
-            mv "$f" "awboot_t113s3_uart0_${{ matrix.baud }}${variant_suffix}_${f#awboot-boot-sd}"
           done
-          ls -l *.bin
-
-      - name: Create zip archive
-        working-directory: awboot
-        run: |
-          zip -r awboot_t113s3_uart0_${{ matrix.baud }}_${{ matrix.variant }}.zip *.bin
+          if [ -z "$SRC_BIN" ]; then
+            echo "No awboot-boot-sd*.bin found"
+            exit 1
+          fi
+          cp "$SRC_BIN" "../out/u-boot-sunxi-with-spl.bin"
+          ls -lh ../out/u-boot-sunxi-with-spl.bin
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: awboot-t113s3-uart0-${{ matrix.baud }}-${{ matrix.variant }}
-          path: awboot/awboot_t113s3_*.zip
+          name: ${{ matrix.variant_id }}
+          path: out/u-boot-sunxi-with-spl.bin
           if-no-files-found: error
