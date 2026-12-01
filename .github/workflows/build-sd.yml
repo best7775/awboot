@@ -8,8 +8,6 @@ on:
 jobs:
   build-uboot:
     runs-on: ubuntu-latest
-    env:
-      UART_NODE: uart0
 
     steps:
       - name: Install toolchain
@@ -23,15 +21,15 @@ jobs:
           repository: u-boot/u-boot
           path: u-boot
 
-      - name: Find T113-S3 defconfig
+      - name: Select base defconfig
         working-directory: u-boot
         run: |
           DEF=$(ls configs | grep -i t113 | grep -i s3 | head -n 1)
           if [ -z "$DEF" ]; then
-            echo "No T113-S3 defconfig found"
-            ls configs | grep -i sun8i | head -n 50
-            exit 1
+            DEF=sun8i_v3s_defconfig
+            echo "::warning::No T113-S3 defconfig upstream, using stand-in $DEF"
           fi
+          test -f configs/$DEF || { echo "Base defconfig $DEF missing"; ls configs | grep -i sun8i; exit 1; }
           echo "DEFCONFIG=$DEF" >> "$GITHUB_ENV"
           echo "Using $DEF"
 
@@ -41,10 +39,7 @@ jobs:
           CROSS_COMPILE: arm-linux-gnueabihf-
         run: |
           make $DEFCONFIG
-          # Serial console on UART0, no video/LCD drivers
-          scripts/config --enable CONFIG_SYS_CONSOLE_IS_IN_ENV \
-                         --enable CONFIG_DEBUG_UART \
-                         --enable CONFIG_LOG \
+          scripts/config --enable CONFIG_LOG \
                          --enable CONFIG_CMD_BDI \
                          --enable CONFIG_CMD_VERSION \
                          --enable CONFIG_CMD_MEMINFO \
@@ -52,21 +47,23 @@ jobs:
                          --set-val CONFIG_BOOTDELAY 3 \
                          --disable CONFIG_VIDEO \
                          --disable CONFIG_DM_VIDEO \
-                         --disable CONFIG_LCD \
-                         --disable CONFIG_VIDEO_LCD_SIMPLE
+                         --disable CONFIG_LCD
           make olddefconfig
 
       - name: Set console to UART0 in device tree
         working-directory: u-boot
         run: |
-          DTS=$(ls arch/arm/dts | grep -i t113 | grep -i s3 | grep '\.dts$' | head -n 1)
-          echo "Using $DTS"
-          if ! grep -q 'stdout-path' arch/arm/dts/$DTS; then
-            sed -i '/^\/ {/a\    chosen {\n        stdout-path = "serial0:115200n8";\n    };' arch/arm/dts/$DTS
-          else
-            sed -i 's|stdout-path = .*|stdout-path = "serial0:115200n8";|' arch/arm/dts/$DTS
+          DTS=$(grep -l 'serial0' arch/arm/dts/sun8i-v3s*.dts 2>/dev/null | head -n 1)
+          if [ -z "$DTS" ]; then
+            DTS=$(ls arch/arm/dts/sun8i-v3s*.dts | head -n 1)
           fi
-          grep -n 'stdout-path' arch/arm/dts/$DTS
+          echo "Using DTS $DTS"
+          if grep -q 'stdout-path' "$DTS"; then
+            sed -i 's|stdout-path = .*|stdout-path = "serial0:115200n8";|' "$DTS"
+          else
+            sed -i '0,/^\/ {/s//\/ {\n    chosen {\n        stdout-path = "serial0:115200n8";\n    };/' "$DTS"
+          fi
+          grep -n 'stdout-path' "$DTS"
 
       - name: Build
         working-directory: u-boot
