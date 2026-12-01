@@ -1,0 +1,40 @@
+name: Build AWBoot SD image
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - "Makefile"
+      - "**/*.c"
+      - "**/*.h"
+      - ".github/workflows/build-sd.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential gcc-arm-none-eabi
+
+      - name: Build SD boot image
+        run: |
+          make VARIANT=sdmmc LOG_LEVEL=40
+          test -s awboot-boot-sd.bin
+
+      - name: Upload SD image
+        uses: actions/upload-artifact@v4
+        with:
+          name: awboot-t113s3-sd
+          path: awboot-boot-sd.bin
+          if-no-files-found: error
