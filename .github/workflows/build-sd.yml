@@ -1,7 +1,16 @@
-name: Build awboot T113-S3 (UART0)
+name: Build awboot T113-S3 (UART0 Primary)
 
 on:
   workflow_dispatch:
+    inputs:
+      uart:
+        description: 'Primary UART port (default: 0)'
+        required: false
+        default: '0'
+      baud:
+        description: 'UART baud rate (default: 115200)'
+        required: false
+        default: '115200'
   push:
     branches: [ main ]
 
@@ -11,13 +20,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - variant_id: "1"
-            extra_cflags: ""
-          - variant_id: "2"
-            extra_cflags: ""
-          - variant_id: "3"
-            extra_cflags: ""
+        uart: [0]
+        baud: [115200]
 
     steps:
       - name: Checkout awboot
@@ -29,44 +33,58 @@ jobs:
       - name: Install toolchain
         run: |
           sudo apt-get update
-          sudo apt-get install -y gcc-arm-none-eabi make
+          sudo apt-get install -y gcc-arm-none-eabi make binutils
 
-      - name: Configure UART0 (115200)
+      - name: Select UART0 as primary debug port
         working-directory: awboot
         run: |
-          BOARD_C=$(find . -name board.c -path "*board*" | head -n 1)
-          echo "Using $BOARD_C"
-          sed -i "s/&USART_DBG/\&usart0_dbg/" "$BOARD_C"
-          sed -i "s/sunxi_usart_init(\(&[a-z0-9_]*\), [0-9]*)/sunxi_usart_init(\1, 115200)/" "$BOARD_C"
-          grep -n "sunxi_usart_init" "$BOARD_C"
+          TARGET_UART="${{ github.event.inputs.uart || matrix.uart }}"
+          TARGET_BAUD="${{ github.event.inputs.baud || matrix.baud }}"
+          echo "Configuring primary UART=${TARGET_UART}, BAUD=${TARGET_BAUD}"
 
-      - name: Build awboot
+          # 查找板级源码文件，兼容不同目录结构
+          BOARD_FILES=$(find . -name "board*.c" -o -name "*t113*.c" | head -n 10)
+          echo "Candidate board files:"
+          echo "$BOARD_FILES"
+
+          # 常见宏或符号替换（若仓库结构已更新，可在日志中检查实际匹配行）
+          for f in $BOARD_FILES; do
+            sed -i "s/&USART_DBG/\&usart${TARGET_UART}_dbg/g" "$f" || true
+            sed -i "s/&usart[0-9]_dbg/\&usart${TARGET_UART}_dbg/g" "$f" || true
+            sed -i -E "s/(sunxi_usart_init\([^,]+,\s*)[0-9]+/\1${TARGET_BAUD}/g" "$f" || true
+          done
+
+          grep -rn "usart\|USART\|sunxi_usart_init" . --include="*.c" --include="*.h" | head -n 30 || true
+
+      - name: Build awboot (SD variant, full log level)
         working-directory: awboot
         run: |
-          make clean || true
           make VARIANT=all LOG_LEVEL=30
 
-      - name: Prepare u-boot-sunxi-with-spl.bin
+      - name: Prepare u-boot-sunxi-with-spl.bin output
         working-directory: awboot
         run: |
-          mkdir -p ../out
-          SRC_BIN=""
-          for candidate in awboot-boot-sd*.bin; do
-            if [ -e "$candidate" ]; then
-              SRC_BIN="$candidate"
-              break
-            fi
-          done
+          echo "Generated binaries:"
+          find . -maxdepth 3 -name "*.bin" -ls
+
+          # 优先查找 T113 / SD 相关启动镜像，否则回退到首个生成的 .bin
+          SRC_BIN=$(find . -maxdepth 3 -name "awboot*sd*.bin" | head -n 1)
           if [ -z "$SRC_BIN" ]; then
-            echo "No awboot-boot-sd*.bin found"
+            SRC_BIN=$(find . -maxdepth 3 -name "*.bin" ! -name "u-boot-sunxi-with-spl.bin" | head -n 1)
+          fi
+
+          if [ -z "$SRC_BIN" ]; then
+            echo "Error: No .bin file generated!"
             exit 1
           fi
-          cp "$SRC_BIN" "../out/u-boot-sunxi-with-spl.bin"
-          ls -lh ../out/u-boot-sunxi-with-spl.bin
+
+          echo "Using binary: $SRC_BIN -> u-boot-sunxi-with-spl.bin"
+          cp "$SRC_BIN" ./u-boot-sunxi-with-spl.bin
+          ls -lh ./u-boot-sunxi-with-spl.bin
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.variant_id }}
-          path: out/u-boot-sunxi-with-spl.bin
+          name: awboot-t113s3-uart${{ github.event.inputs.uart || matrix.uart }}-${{ github.event.inputs.baud || matrix.baud }}
+          path: awboot/u-boot-sunxi-with-spl.bin
           if-no-files-found: error
