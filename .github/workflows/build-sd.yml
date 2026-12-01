@@ -9,7 +9,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        uart: [0, 1, 2, 3, 4, 5]
+        uart: [0, 3, 5]
+        baud: [115200]
 
     steps:
       - uses: actions/checkout@v4
@@ -26,24 +27,21 @@ jobs:
         working-directory: awboot/tools
         run: gcc mksunxi.c -o mksunxi
 
-      - name: Patch debug UART in board.c
+      - name: Patch debug UART and baud
         working-directory: awboot
         env:
           UART_NUM: ${{ matrix.uart }}
+          BAUD: ${{ matrix.baud }}
         run: |
-          # UART 基地址 = 0x02500000 + n*0x400
-          BASE=$(printf "0x%08x" $((0x02500000 + UART_NUM * 0x400)))
-          echo "UART${UART_NUM} base = $BASE"
-          # 请把下面一行替换为你在 board.c 中找到的真实替换规则
-          # 例如：sed -i "s/<原来的基地址或宏>/$BASE/" board.c
-          PATCH_CMD="echo '请先填写 PATCH_CMD'; exit 1"
-          eval "$PATCH_CMD"
-          # 校验：修改必须生效
-          grep -q "$BASE" board.c || { echo "修改未生效"; exit 1; }
+          sed -i "s/&USART_DBG/\&usart${UART_NUM}_dbg/" board.c
+          sed -i "s/sunxi_usart_init(\(.*\), 115200)/sunxi_usart_init(\1, ${BAUD})/" board.c
+          grep -q "usart${UART_NUM}_dbg" board.c || { echo "串口替换失败"; exit 1; }
+          grep -q "${BAUD})" board.c || { echo "波特率替换失败"; exit 1; }
+          grep -n "sunxi_usart_init" board.c
 
       - name: Build
         working-directory: awboot
-        run: make VARIANT=sdmmc LOG_LEVEL=30
+        run: make VARIANT=all LOG_LEVEL=30
 
       - name: Collect output
         working-directory: awboot
@@ -51,9 +49,9 @@ jobs:
           mkdir -p ../out
           SRC=$(find . -maxdepth 2 -name "awboot-boot-sd*.bin" | head -n1)
           echo "found: $SRC"
-          cp "$SRC" "../out/awboot-sd-uart${{ matrix.uart }}.bin"
+          cp "$SRC" "../out/awboot-sd-uart${{ matrix.uart }}-${{ matrix.baud }}.bin"
 
       - uses: actions/upload-artifact@v4
         with:
-          name: awboot-sd-uart${{ matrix.uart }}
+          name: awboot-sd-uart${{ matrix.uart }}-${{ matrix.baud }}
           path: out/*.bin
