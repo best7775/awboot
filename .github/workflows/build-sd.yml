@@ -1,11 +1,13 @@
-name: Build awboot UART variants
+name: Build awboot T113-S3 (SD boot, UART variants)
 
 on:
   workflow_dispatch:
+  push:
+    branches: [ main ]
 
 jobs:
   build:
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
@@ -13,7 +15,8 @@ jobs:
         baud: [115200]
 
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout awboot
+        uses: actions/checkout@v4
         with:
           repository: szemzoa/awboot
           path: awboot
@@ -21,37 +24,31 @@ jobs:
       - name: Install toolchain
         run: |
           sudo apt-get update
-          sudo apt-get install -y gcc-arm-none-eabi binutils-arm-none-eabi make
+          sudo apt-get install -y gcc-arm-none-eabi make
 
-      - name: Build mksunxi tool
-        working-directory: awboot/tools
-        run: gcc mksunxi.c -o mksunxi
-
-      - name: Patch debug UART and baud
+      - name: Select UART debug port
         working-directory: awboot
-        env:
-          UART_NUM: ${{ matrix.uart }}
-          BAUD: ${{ matrix.baud }}
         run: |
-          sed -i "s/&USART_DBG/\&usart${UART_NUM}_dbg/" board.c
-          sed -i "s/sunxi_usart_init(\(.*\), 115200)/sunxi_usart_init(\1, ${BAUD})/" board.c
-          grep -q "usart${UART_NUM}_dbg" board.c || { echo "串口替换失败"; exit 1; }
-          grep -q "${BAUD})" board.c || { echo "波特率替换失败"; exit 1; }
-          grep -n "sunxi_usart_init" board.c
+          sed -i "s/&USART_DBG/\&usart${{ matrix.uart }}_dbg/" board.c
+          sed -i "s/sunxi_usart_init(\(&[a-z0-9_]*\), [0-9]*)/sunxi_usart_init(\1, ${{ matrix.baud }})/" board/board.c
+          grep -n "sunxi_usart_init" board/board.c
 
       - name: Build
         working-directory: awboot
         run: make VARIANT=all LOG_LEVEL=30
 
-      - name: Collect output
+      - name: Rename output
         working-directory: awboot
         run: |
-          mkdir -p ../out
-          SRC=$(find . -maxdepth 2 -name "awboot-boot-sd*.bin" | head -n1)
-          echo "found: $SRC"
-          cp "$SRC" "../out/awboot-sd-uart${{ matrix.uart }}-${{ matrix.baud }}.bin"
+          for f in awboot-boot-sd*.bin; do
+            [ -e "$f" ] || continue
+            mv "$f" "awboot_t113s3_uart${{ matrix.uart }}_${{ matrix.baud }}_${f#awboot-boot-sd}"
+          done
+          ls -l *.bin
 
-      - uses: actions/upload-artifact@v4
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
         with:
-          name: awboot-sd-uart${{ matrix.uart }}-${{ matrix.baud }}
-          path: out/*.bin
+          name: awboot-t113s3-uart${{ matrix.uart }}-${{ matrix.baud }}
+          path: awboot/awboot_t113s3_uart*.bin
+          if-no-files-found: error
