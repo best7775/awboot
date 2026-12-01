@@ -1,63 +1,59 @@
-name: Build AWBoot UART SD variants
+name: Build awboot UART variants
 
 on:
   workflow_dispatch:
-  push:
-    branches:
-      - main
-    paths:
-      - ".github/workflows/build-uart-sd.yml"
-      - "board.c"
-      - "board.h"
-      - "Makefile"
-      - "arch/**"
-      - "include/**"
-      - "lib/**"
-
-permissions:
-  contents: read
 
 jobs:
   build:
-    name: Build ${{ matrix.uart }} SD image
     runs-on: ubuntu-22.04
-
     strategy:
       fail-fast: false
       matrix:
-        # 每个版本只启用一个 UART。
-        # 这些值只是构建标签；只有源代码支持相应配置时才会切换实际 UART。
-        uart:
-          - UART0
-          - UART1
-          - UART2
-          - UART3
-          - UART4
-          - UART5
+        uart: [0, 1, 2, 3, 4, 5]
 
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: szemzoa/awboot
+          path: awboot
 
-      - name: Install build dependencies
+      - name: Install toolchain
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential gcc-arm-none-eabi
+          sudo apt-get install -y gcc-arm-none-eabi binutils-arm-none-eabi make
 
-      - name: Build SD image
+      - name: Build mksunxi tool
+        working-directory: awboot/tools
+        run: gcc mksunxi.c -o mksunxi
+
+      - name: Patch debug UART in board.c
+        working-directory: awboot
         env:
-          UART_VARIANT: ${{ matrix.uart }}
+          UART_NUM: ${{ matrix.uart }}
         run: |
-          set -eux
-          make clean
-          make VARIANT=sdmmc LOG_LEVEL=40
-          test -s awboot-boot-sd.bin
-          mkdir -p "dist/${UART_VARIANT}"
-          cp awboot-boot-sd.bin "dist/${UART_VARIANT}/awboot-boot-sd-${UART_VARIANT}.bin"
+          # UART 基地址 = 0x02500000 + n*0x400
+          BASE=$(printf "0x%08x" $((0x02500000 + UART_NUM * 0x400)))
+          echo "UART${UART_NUM} base = $BASE"
+          # 请把下面一行替换为你在 board.c 中找到的真实替换规则
+          # 例如：sed -i "s/<原来的基地址或宏>/$BASE/" board.c
+          PATCH_CMD="echo '请先填写 PATCH_CMD'; exit 1"
+          eval "$PATCH_CMD"
+          # 校验：修改必须生效
+          grep -q "$BASE" board.c || { echo "修改未生效"; exit 1; }
 
-      - name: Upload SD image
-        uses: actions/upload-artifact@v4
+      - name: Build
+        working-directory: awboot
+        run: make VARIANT=sdmmc LOG_LEVEL=30
+
+      - name: Collect output
+        working-directory: awboot
+        run: |
+          mkdir -p ../out
+          SRC=$(find . -maxdepth 2 -name "awboot-boot-sd*.bin" | head -n1)
+          echo "found: $SRC"
+          cp "$SRC" "../out/awboot-sd-uart${{ matrix.uart }}.bin"
+
+      - uses: actions/upload-artifact@v4
         with:
-          name: awboot-t113s3-sd-${{ matrix.uart }}
-          path: dist/${{ matrix.uart }}/awboot-boot-sd-${{ matrix.uart }}.bin
-          if-no-files-found: error
+          name: awboot-sd-uart${{ matrix.uart }}
+          path: out/*.bin
