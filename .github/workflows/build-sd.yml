@@ -78,12 +78,10 @@ jobs:
           export CROSS_COMPILE=arm-none-eabi-
           export ARCH=arm
 
-          # 优先使用 T113-S3 / sun8iw20 常见 defconfig，找不到则回退搜索
           DEFCONFIG=$(find configs -name "*t113*" -o -name "*sun8i*" | grep -E "t113|sun8i" | head -n 1)
           [ -n "$DEFCONFIG" ] || { echo "No sunxi/t113 defconfig found"; exit 1; }
           make "$(basename "$DEFCONFIG")"
 
-          # 启用 MMC (SD), USB EHCI/OHCI (双 USB Host), 以太网及 UART0
           ./scripts/config --enable CONFIG_MMC
           ./scripts/config --enable CONFIG_MMC_SUNXI
           ./scripts/config --enable CONFIG_USB
@@ -105,10 +103,9 @@ jobs:
       - name: Verify output binary
         run: |
           ls -lh "$GITHUB_WORKSPACE/u-boot-sunxi-with-spl.bin"
-          file "$GITHUB_WORKSPACE/u-boot-sunxi-with-spl.bin" || true
 
       - name: Upload artifact (u-boot-sunxi-with-spl.bin)
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: t113s3-sd-${{ env.ENGINE }}-uart${{ env.UART_PORT }}-${{ env.UART_BAUD }}
           path: u-boot-sunxi-with-spl.bin
