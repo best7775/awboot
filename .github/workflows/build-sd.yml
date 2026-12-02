@@ -1,15 +1,23 @@
-name: Build awboot T113-S3 (UART0 Primary)
+name: Build T113-S3 SD Full Boot (UART0 Primary)
 
 on:
   workflow_dispatch:
     inputs:
+      engine:
+        description: 'Bootloader engine: awboot or uboot'
+        required: true
+        default: 'awboot'
+        type: choice
+        options:
+          - awboot
+          - uboot
       uart:
         description: 'Primary UART port (default: 0)'
-        required: false
+        required: true
         default: '0'
       baud:
         description: 'UART baud rate (default: 115200)'
-        required: false
+        required: true
         default: '115200'
   push:
     branches: [ main ]
@@ -17,74 +25,91 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        uart: [0]
-        baud: [115200]
+    env:
+      ENGINE: ${{ github.event.inputs.engine || 'awboot' }}
+      UART_PORT: ${{ github.event.inputs.uart || '0' }}
+      UART_BAUD: ${{ github.event.inputs.baud || '115200' }}
 
     steps:
-      - name: Checkout awboot
-        uses: actions/checkout@v4
-        with:
-          repository: szemzoa/awboot
-          path: awboot
-
-      - name: Install toolchain
+      - name: Install build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y gcc-arm-none-eabi make binutils
+          sudo apt-get install -y \
+            gcc-arm-none-eabi \
+            make \
+            binutils \
+            git \
+            bc \
+            bison \
+            flex \
+            libssl-dev \
+            device-tree-compiler \
+            python3 \
+            python3-setuptools \
+            swig
 
-      - name: Select UART0 as primary debug port
-        working-directory: awboot
+      - name: Build awboot (UART0 primary)
+        if: env.ENGINE == 'awboot'
         run: |
-          TARGET_UART="${{ github.event.inputs.uart || matrix.uart }}"
-          TARGET_BAUD="${{ github.event.inputs.baud || matrix.baud }}"
-          echo "Configuring primary UART=${TARGET_UART}, BAUD=${TARGET_BAUD}"
+          git clone --depth=1 https://github.com/szemzoa/awboot.git work_boot
+          cd work_boot
 
-          # 查找板级源码文件，兼容不同目录结构
-          BOARD_FILES=$(find . -name "board*.c" -o -name "*t113*.c" | head -n 10)
-          echo "Candidate board files:"
-          echo "$BOARD_FILES"
-
-          # 常见宏或符号替换（若仓库结构已更新，可在日志中检查实际匹配行）
-          for f in $BOARD_FILES; do
-            sed -i "s/&USART_DBG/\&usart${TARGET_UART}_dbg/g" "$f" || true
-            sed -i "s/&usart[0-9]_dbg/\&usart${TARGET_UART}_dbg/g" "$f" || true
-            sed -i -E "s/(sunxi_usart_init\([^,]+,\s*)[0-9]+/\1${TARGET_BAUD}/g" "$f" || true
+          for f in $(find . -name "board*.c" -o -name "*t113*.c"); do
+            sed -i "s/&USART_DBG/\&usart${UART_PORT}_dbg/g" "$f" || true
+            sed -i "s/&usart[0-9]_dbg/\&usart${UART_PORT}_dbg/g" "$f" || true
+            sed -i -E "s/(sunxi_usart_init\([^,]+,\s*)[0-9]+/\1${UART_BAUD}/g" "$f" || true
           done
 
-          grep -rn "usart\|USART\|sunxi_usart_init" . --include="*.c" --include="*.h" | head -n 30 || true
-
-      - name: Build awboot (SD variant, full log level)
-        working-directory: awboot
-        run: |
           make VARIANT=all LOG_LEVEL=30
 
-      - name: Prepare u-boot-sunxi-with-spl.bin output
-        working-directory: awboot
-        run: |
-          echo "Generated binaries:"
-          find . -maxdepth 3 -name "*.bin" -ls
-
-          # 优先查找 T113 / SD 相关启动镜像，否则回退到首个生成的 .bin
           SRC_BIN=$(find . -maxdepth 3 -name "awboot*sd*.bin" | head -n 1)
           if [ -z "$SRC_BIN" ]; then
             SRC_BIN=$(find . -maxdepth 3 -name "*.bin" ! -name "u-boot-sunxi-with-spl.bin" | head -n 1)
           fi
+          [ -n "$SRC_BIN" ] || { echo "No .bin generated"; exit 1; }
+          cp "$SRC_BIN" "$GITHUB_WORKSPACE/u-boot-sunxi-with-spl.bin"
 
-          if [ -z "$SRC_BIN" ]; then
-            echo "Error: No .bin file generated!"
-            exit 1
-          fi
+      - name: Build mainline U-Boot with USB Host and Ethernet (UART0 primary)
+        if: env.ENGINE == 'uboot'
+        run: |
+          git clone --depth=1 https://source.denx.de/u-boot/u-boot.git work_boot
+          cd work_boot
 
-          echo "Using binary: $SRC_BIN -> u-boot-sunxi-with-spl.bin"
-          cp "$SRC_BIN" ./u-boot-sunxi-with-spl.bin
-          ls -lh ./u-boot-sunxi-with-spl.bin
+          export CROSS_COMPILE=arm-none-eabi-
+          export ARCH=arm
 
-      - name: Upload artifact
+          # 优先使用 T113-S3 / sun8iw20 常见 defconfig，找不到则回退搜索
+          DEFCONFIG=$(find configs -name "*t113*" -o -name "*sun8i*" | grep -E "t113|sun8i" | head -n 1)
+          [ -n "$DEFCONFIG" ] || { echo "No sunxi/t113 defconfig found"; exit 1; }
+          make "$(basename "$DEFCONFIG")"
+
+          # 启用 MMC (SD), USB EHCI/OHCI (双 USB Host), 以太网及 UART0
+          ./scripts/config --enable CONFIG_MMC
+          ./scripts/config --enable CONFIG_MMC_SUNXI
+          ./scripts/config --enable CONFIG_USB
+          ./scripts/config --enable CONFIG_USB_EHCI_HCD
+          ./scripts/config --enable CONFIG_USB_OHCI_HCD
+          ./scripts/config --enable CONFIG_USB_STORAGE
+          ./scripts/config --enable CONFIG_CMD_USB
+          ./scripts/config --enable CONFIG_CMD_NET
+          ./scripts/config --enable CONFIG_DM_ETH
+          ./scripts/config --enable CONFIG_SUN8I_EMAC
+          ./scripts/config --set-val CONFIG_CONS_INDEX $((UART_PORT + 1))
+
+          make olddefconfig
+          make -j"$(nproc)"
+
+          [ -f u-boot-sunxi-with-spl.bin ] || { echo "u-boot-sunxi-with-spl.bin missing"; exit 1; }
+          cp u-boot-sunxi-with-spl.bin "$GITHUB_WORKSPACE/u-boot-sunxi-with-spl.bin"
+
+      - name: Verify output binary
+        run: |
+          ls -lh "$GITHUB_WORKSPACE/u-boot-sunxi-with-spl.bin"
+          file "$GITHUB_WORKSPACE/u-boot-sunxi-with-spl.bin" || true
+
+      - name: Upload artifact (u-boot-sunxi-with-spl.bin)
         uses: actions/upload-artifact@v4
         with:
-          name: awboot-t113s3-uart${{ github.event.inputs.uart || matrix.uart }}-${{ github.event.inputs.baud || matrix.baud }}
-          path: awboot/u-boot-sunxi-with-spl.bin
+          name: t113s3-sd-${{ env.ENGINE }}-uart${{ env.UART_PORT }}-${{ env.UART_BAUD }}
+          path: u-boot-sunxi-with-spl.bin
           if-no-files-found: error
